@@ -229,7 +229,7 @@ function refresh(persist=true){
 }
 for(let name of ['book','sheet'])$(name).onclick=()=>setView(name==='sheet')
 for(let [button,dialog] of [['layoutBtn','layoutDialog'],['rimBtn','rimDialog'],['more','moreDialog'],['exportBtn','exportDialog']]){
- $(button).onclick=()=>{if(loading)return;$(dialog).showModal();if(dialog==='layoutDialog')updateLayouts()}
+ $(button).onclick=()=>{if(loading)return;$(dialog).showModal();if(dialog==='layoutDialog')updateLayouts();if(dialog==='exportDialog')prepareExports()}
 }
 document.querySelectorAll('.close').forEach(button=>button.onclick=()=>button.closest('dialog').close())
 for(let i of ['b','g','r']){
@@ -451,11 +451,57 @@ async function png(c){
  for(let i=33;i<buf.byteLength;){let end=i+12+dv.getUint32(i);if(dv.getUint32(i+4)!==0x70485973)chunks.push(buf.slice(i,end));i=end}
  return new Blob(chunks,{type:'image/png'})
 }
-for(let k of [0,1])$('dl'+k).onclick=async()=>{
- let c=document.createElement('canvas'),link=document.createElement('a')
- link.download=key+(k?'-rechts':'-links')+'.png';draw(c,k,true,true)
- link.href=URL.createObjectURL(await png(c));document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+// Prepare both PNG files before the action button is tapped. Native sharing and
+// browser downloads can then be invoked directly in the user's click handler.
+let exportFiles=[null,null],exportGeneration=0
+function exportStatus(text){$('exportStatus').hidden=!text;$('exportStatus').textContent=text}
+function setExportButtons(){
+ $('dl0').disabled=!exportFiles[0];$('dl1').disabled=!exportFiles[1]
+ $('dlBoth').disabled=!exportFiles.every(Boolean)
+ const files=exportFiles.filter(Boolean)
+ let supported=false
+ try{supported=files.length>0&&typeof navigator.share==='function'&&typeof navigator.canShare==='function'&&navigator.canShare({files})}catch{}
+ $('shareExport').hidden=!supported;$('shareExport').disabled=!supported
+ $('shareExport').textContent=files.length===2?'↑ Beide teilen':'↑ Stickerbogen teilen'
 }
+async function prepareExports(){
+ const generation=++exportGeneration;exportFiles=[null,null];setExportButtons()
+ exportStatus('Stickerbögen werden vorbereitet …')
+ const tasks=[0,1].map(async k=>{
+  if(!plans[k].length)return null
+  let c=document.createElement('canvas'),name=key+(k?'-rechts':'-links')+'.png'
+  draw(c,k,true,true)
+  const blob=await png(c);c.width=c.height=1
+  return new File([blob],name,{type:'image/png'})
+ })
+ const results=await Promise.allSettled(tasks)
+ if(generation!==exportGeneration||!$('exportDialog').open)return
+ exportFiles=results.map(r=>r.status==='fulfilled'?r.value:null)
+ setExportButtons()
+ exportStatus(results.some(r=>r.status==='rejected')?'Mindestens ein Stickerbogen konnte nicht erstellt werden. Bitte erneut öffnen.':'')
+}
+function downloadFiles(files){
+ for(const file of files){
+  if(!file)continue
+  let link=document.createElement('a'),url=URL.createObjectURL(file)
+  link.download=file.name;link.href=url;document.body.append(link);link.click();link.remove()
+  setTimeout(()=>URL.revokeObjectURL(url),60000)
+ }
+ exportStatus(files.length===2?'Zwei PNG-Downloads gestartet. Falls Chrome nachfragt, mehrere Downloads zulassen.':'PNG-Download gestartet.')
+}
+for(let k of [0,1])$('dl'+k).onclick=()=>{if(exportFiles[k])downloadFiles([exportFiles[k]])}
+$('dlBoth').onclick=()=>{if(exportFiles.every(Boolean))downloadFiles(exportFiles)}
+$('shareExport').onclick=async()=>{
+ const files=exportFiles.filter(Boolean)
+ if(!files.length)return
+ try{
+  await navigator.share({files})
+  exportStatus('')
+ }catch(err){
+  if(err.name!=='AbortError')exportStatus('Direktes Teilen ist hier nicht möglich. Bitte PNGs herunterladen und aus Downloads teilen.')
+ }
+}
+$('exportDialog').addEventListener('close',()=>{exportGeneration++;exportFiles=[null,null];setExportButtons()})
 window.onbeforeinstallprompt=e=>{e.preventDefault();$('install').hidden=false;$('install').onclick=()=>{e.prompt();$('install').hidden=true}}
 if('serviceWorker' in navigator){
  let controlled=!!navigator.serviceWorker.controller
