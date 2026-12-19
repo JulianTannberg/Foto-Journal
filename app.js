@@ -250,6 +250,9 @@ document.addEventListener('keydown',e=>{
 function swapPhotos(a,b){
  if(!a||!b||a===b)return
  const i=state.items.indexOf(a),j=state.items.indexOf(b),s=a.side
+ // The shape belongs to the existing frame, just like its size and location.
+ // Keep it in the layout slot while the photo and its crop move together.
+ ;[a.shape,b.shape]=[b.shape,a.shape]
  ;[state.items[i],state.items[j]]=[state.items[j],state.items[i]]
  a.side=b.side;b.side=s;clearPositions()
 }
