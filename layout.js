@@ -1,6 +1,6 @@
 'use strict'
 // Geometry in millimetres. Internal cuts always reserve the full transparent gap.
-const PAPER_W=90,PAPER_H=160
+let PAPER_W=90,PAPER_H=170
 const limit=(v,min,max)=>Math.max(min,Math.min(max,v))
 const copyTree=t=>t?JSON.parse(JSON.stringify(t)):null
 function leafCount(t){return t.a?leafCount(t.a)+leafCount(t.b):1}

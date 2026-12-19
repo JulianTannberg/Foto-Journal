@@ -5,7 +5,7 @@ months.forEach((m,i)=>$('month').add(new Option(m,String(i+1))))
 $('month').value=new Date().getMonth()+1
 const clamp=(v,l,h)=>Math.max(l,Math.min(v,h)),mm=n=>n.toFixed(1).replace('.',',')+' mm'
 let state,chosen=null,printing=true,side=0,historyList=[],futureList=[],db,key,loading=false
-const fresh=()=>({b:1.5,g:1,r:2,format:0,items:[],trees:[null,null]})
+const fresh=()=>({paperW:90,paperH:170,b:1.5,g:1,r:2,format:0,items:[],trees:[null,null]})
 let variantCache=[null,null],uiSignature='',dragGhost=null,edgePlans=[[],[]],activeEdge=null,flashTimer,editorDraft=null,editorTarget=null,editorBox=null,renderFrame=0
 function clearPositions(k){for(let p of state.items)if(k===undefined||p.side===k){delete p.x;delete p.y}}
 function resetTrees(){state.trees=[null,null];variantCache=[null,null]}
@@ -75,10 +75,16 @@ function distribute(){state.items.forEach((p,i)=>{p.side=+(i>=Math.ceil(state.it
 function showSide(n){side=n;activeEdge=null;pages.forEach((c,i)=>{c.classList.toggle('off',i!==n);c.classList.toggle('active',i===n);$(i?'right':'left').classList.toggle('on',i===n)})}
 $('left').onclick=()=>{showSide(0);chosen=null;refresh(false)}
 $('right').onclick=()=>{showSide(1);chosen=null;refresh(false)}
-const bookOffset=[29,24]
+let bookOffset=[29,24]
+function syncPaper(){
+ PAPER_W=clamp(Number(state.paperW)||90,85,100)
+ PAPER_H=clamp(Number(state.paperH)||170,150,170)
+ bookOffset=[(148-PAPER_W)/2,24]
+}
+function paperLabel(){return PAPER_W.toLocaleString('de-DE')+' × '+PAPER_H.toLocaleString('de-DE')+' mm'}
 function getVariants(k){
  let list=state.items.filter(p=>p.side===k)
- let sig=JSON.stringify([state.g,state.b,list.map(natural)])
+ let sig=JSON.stringify([PAPER_W,PAPER_H,state.g,state.b,list.map(natural)])
  let cached=variantCache[k]
  if(!cached||cached.sig!==sig){cached={sig,list:variants(list,state.g,state.b)};variantCache[k]=cached}
  return cached.list
@@ -133,9 +139,9 @@ function paint(ctx,t,sheet,exporting){
  ctx.restore()
 }
 function draw(c,k,sheet,exporting=false,boxes=null){
- let w=sheet?90:148,h=sheet?160:210
+ let w=sheet?PAPER_W:148,h=sheet?PAPER_H:210
  let rect=c.getBoundingClientRect?.(),scale=rect?.width?Math.min(3,globalThis.devicePixelRatio||1)*rect.width/w:8
- const targetW=exporting?1063:Math.max(1,Math.round(w*scale)),targetH=exporting?1890:Math.max(1,Math.round(h*scale))
+ const targetW=exporting?Math.round(PAPER_W*300/25.4):Math.max(1,Math.round(w*scale)),targetH=exporting?Math.round(PAPER_H*300/25.4):Math.max(1,Math.round(h*scale))
  if(c.width!==targetW)c.width=targetW
  if(c.height!==targetH)c.height=targetH
  let ctx=c.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,c.width,c.height);ctx.scale(c.width/w,c.height/h)
@@ -167,10 +173,10 @@ function draw(c,k,sheet,exporting=false,boxes=null){
  return boxes
 }
 let plans=[[],[]]
-function render(){if(!state)return;plans=[layout(0),layout(1)];pages.forEach((c,k)=>{if(!c.classList.contains('off')||$('stage').classList.contains('spread'))draw(c,k,printing,false,plans[k])})}
+function render(){if(!state)return;syncPaper();plans=[layout(0),layout(1)];pages.forEach((c,k)=>{if(!c.classList.contains('off')||$('stage').classList.contains('spread'))draw(c,k,printing,false,plans[k])})}
 function scheduleRender(){if(!renderFrame)renderFrame=requestAnimationFrame(()=>{renderFrame=0;render()})}
 function sizeStage(){
- const stage=$('stage'),w=printing?90:148,h=printing?160:210
+ const stage=$('stage'),w=printing?PAPER_W:148,h=printing?PAPER_H:210
  const W=stage.clientWidth-12,H=stage.clientHeight-14
  if(W<=0||H<=0)return
  const spread=W>=690&&W/H>1.25
@@ -188,15 +194,15 @@ function updateLayouts(){
  const holder=$('layouts')
  if($('layoutPanel').hidden)return
  const options=getVariants(side)
- const signature=JSON.stringify([side,state.b,state.g,list.map(natural),state.trees[side]])
+ const signature=JSON.stringify([side,PAPER_W,PAPER_H,state.b,state.g,list.map(natural),state.trees[side]])
  if(signature===uiSignature)return
  uiSignature=signature;holder.replaceChildren()
  for(const v of options){
   const button=document.createElement('button'),c=document.createElement('canvas'),span=document.createElement('span')
   button.type='button';button.setAttribute('aria-label',v.name+' für '+(side?'rechte':'linke')+' Seite')
   button.classList.toggle('on',JSON.stringify(v.tree)===JSON.stringify(state.trees[side]))
-  c.width=90;c.height=160
-  const ctx=c.getContext('2d')
+  c.width=Math.round(PAPER_W*2);c.height=Math.round(PAPER_H*2)
+  const ctx=c.getContext('2d');ctx.scale(c.width/PAPER_W,c.height/PAPER_H);c.style.aspectRatio=PAPER_W+'/'+PAPER_H
   cutGeometry(v.tree,state.g,state.b).cells.forEach((t,i)=>{
    ctx.fillStyle=['#7b9d8b','#b8cdbb','#a1b6ab','#4e796c'][i%4];ctx.fillRect(t.x,t.y,t.W,t.H)
   })
@@ -211,14 +217,15 @@ function setView(sheet){
 function updateInfo(){
  $('count').textContent=plans[side].length+' / '+state.items.length+' Fotos'
  let t=chosen&&plans.flat().find(t=>t.p===chosen)
- $('msg').textContent=t?mm(t.W)+' × '+mm(t.H):(printing?'90 × 160 mm · 300 dpi':'A5 · 5 mm Raster')
+ $('msg').textContent=t?mm(t.W)+' × '+mm(t.H):(printing?paperLabel()+' · 300 dpi':'A5 · 5 mm Raster')
 }
 function refresh(persist=true){
  render();sizeStage();historyButtons()
  $('format').selectedIndex=state.format
+ $('paperW').value=PAPER_W;$('paperH').value=PAPER_H;$('exportSize').textContent=paperLabel()+' · 300 dpi · PNG mit Transparenz'
  for(let i of ['b','g','r']){$(i).value=state[i];$(i+'o').textContent=mm(state[i])}
  $('distance').textContent='Abstand zwischen Bildkanten: '+mm(2*state.b+state.g)+' inklusive beider weißer Ränder.'
- $('coverage').textContent='Rahmenfläche: '+plans.map(p=>Math.round(p.reduce((a,t)=>a+t.W*t.H,0)/(90*160)*100)+' %').join(' / ')+' (links / rechts)'
+ $('coverage').textContent='Rahmenfläche: '+plans.map(p=>Math.round(p.reduce((a,t)=>a+t.W*t.H,0)/(PAPER_W*PAPER_H)*100)+' %').join(' / ')+' (links / rechts)'
  $('photoBtn').disabled=!chosen||loading
  $('empty').hidden=!!plans[side].length
  $('dl0').disabled=!plans[0].length;$('dl1').disabled=!plans[1].length
@@ -238,6 +245,16 @@ for(let i of ['b','g','r']){
  $(i).onchange=()=>{started=false;save()}
  $(i).onpointercancel=()=>{started=false;save()}
 }
+function changePaper(w,h){
+ w=clamp(Math.round(w*2)/2,85,100);h=clamp(Math.round(h*2)/2,150,170)
+ if(w===state.paperW&&h===state.paperH){refresh(false);return}
+ backup();state.paperW=w;state.paperH=h;activeEdge=null;clearPositions();refresh()
+}
+for(const id of ['paperW','paperH'])$(id).onchange=()=>{
+ const w=+$('paperW').value,h=+$('paperH').value
+ changePaper(Number.isFinite(w)&&w>0?w:PAPER_W,Number.isFinite(h)&&h>0?h:PAPER_H)
+}
+$('paperSafe').onclick=()=>changePaper(90,160)
 $('format').onchange=()=>{backup();state.format=$('format').selectedIndex;clearPositions();activeEdge=null;refresh()}
 $('undo').onclick=()=>restore(historyList,futureList)
 $('redo').onclick=()=>restore(futureList,historyList)
@@ -263,14 +280,14 @@ pages.forEach((c,k)=>{
  let drag=null,timer=null
  function point(e){
   let r=c.getBoundingClientRect()
-  return [(e.clientX-r.left)/r.width*(printing?90:148),(e.clientY-r.top)/r.height*(printing?160:210)]
+  return [(e.clientX-r.left)/r.width*(printing?PAPER_W:148),(e.clientY-r.top)/r.height*(printing?PAPER_H:210)]
  }
  function hit(x,y,idx=k){
   return plans[idx].slice().reverse().find(t=>{let [a,b]=printing?[t.x,t.y]:coords(t);return x>=a&&x<=a+t.W&&y>=b&&y<=b+t.H})
  }
  function hitEdge(x,y){
   if(state.format!==0)return
-  const r=c.getBoundingClientRect(),tol=clamp(7*(printing?90:148)/r.width,.65,3.8)
+  const r=c.getBoundingClientRect(),tol=clamp(7*(printing?PAPER_W:148)/r.width,.65,3.8)
   const [ox,oy]=printing?[0,0]:bookOffset
   x-=ox;y-=oy
   return edgePlans[k].map(e=>({...e,d:e.axis==='x'?Math.abs(x-e.x):Math.abs(y-e.y),along:e.axis==='x'?y-e.y:x-e.x})).filter(e=>e.d<=tol&&e.along>=-tol&&e.along<=(e.axis==='x'?e.H:e.W)+tol).sort((a,b)=>a.d-b.d)[0]
@@ -324,7 +341,7 @@ pages.forEach((c,k)=>{
    for(let j=0;j<2;j++){
     const v=pages[j],r=v.getBoundingClientRect()
     if(!r.width||e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)continue
-    target=hit((e.clientX-r.left)/r.width*(printing?90:148),(e.clientY-r.top)/r.height*(printing?160:210),j)
+    target=hit((e.clientX-r.left)/r.width*(printing?PAPER_W:148),(e.clientY-r.top)/r.height*(printing?PAPER_H:210),j)
     if(target)break
    }
    if(target&&target.p!==drag.t.p){backup();swapPhotos(drag.t.p,target.p);persist=true;showSide(drag.t.p.side)}
@@ -469,7 +486,7 @@ async function prepareExports(){
  exportStatus('Stickerbögen werden vorbereitet …')
  const tasks=[0,1].map(async k=>{
   if(!plans[k].length)return null
-  let c=document.createElement('canvas'),name=key+(k?'-rechts':'-links')+'.png'
+  let c=document.createElement('canvas'),name=key+(k?'-rechts':'-links')+'-'+PAPER_W+'x'+PAPER_H+'.png'
   draw(c,k,true,true)
   const blob=await png(c);c.width=c.height=1
   return new File([blob],name,{type:'image/png'})
