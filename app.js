@@ -519,6 +519,74 @@ $('shareExport').onclick=async()=>{
  }
 }
 $('exportDialog').addEventListener('close',()=>{exportGeneration++;exportFiles=[null,null];setExportButtons()})
+const BACKUP_MAGIC='FJBACKUP1\n',BACKUP_HEADER=23
+function backupMessage(text,error=false){
+ const el=$('backupStatus');el.hidden=!text;el.textContent=text;el.style.color=error?'#9e3b39':''
+}
+function dbRequest(request){return new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})}
+async function allMonths(){
+ const store=db.transaction('months').objectStore('months')
+ const keysRequest=store.getAllKeys(),valuesRequest=store.getAll()
+ const [keys,values]=await Promise.all([dbRequest(keysRequest),dbRequest(valuesRequest)])
+ return keys.map((id,i)=>({id:String(id),value:values[i]}))
+}
+async function createBackup(){
+ if(!db){backupMessage('Lokaler Speicher ist nicht verfügbar.',true);return}
+ $('backupAll').disabled=true;backupMessage('Sicherung wird erstellt …')
+ try{
+  const records=await allMonths(),files=[];let offset=0
+  const months=records.map(({id,value})=>({id,data:{...value,items:(value.items||[]).map(item=>{
+   const {blob,...rest}=item
+   if(!(blob instanceof Blob))return rest
+   const file={offset,size:blob.size,type:blob.type||'image/jpeg'};offset+=blob.size;files.push(blob)
+   return {...rest,_file:file}
+  })}}))
+  const manifest=new TextEncoder().encode(JSON.stringify({format:'FotoJournalBackup',version:1,created:new Date().toISOString(),months}))
+  const length=String(manifest.byteLength).padStart(12,'0')+'\n'
+  const archive=new Blob([BACKUP_MAGIC,length,manifest,...files],{type:'application/octet-stream'})
+  const link=document.createElement('a'),url=URL.createObjectURL(archive),date=new Date().toISOString().slice(0,10)
+  link.href=url;link.download='Foto-Journal-Sicherung-'+date+'.fotojournal';document.body.append(link);link.click();link.remove()
+  setTimeout(()=>URL.revokeObjectURL(url),60000)
+  backupMessage(records.length+' Monate gesichert · '+(archive.size/1024/1024).toFixed(1).replace('.',',')+' MB')
+ }catch(err){backupMessage('Sicherung konnte nicht erstellt werden.',true)}finally{$('backupAll').disabled=false}
+}
+async function restoreBackup(file){
+ if(!db){backupMessage('Lokaler Speicher ist nicht verfügbar.',true);return}
+ $('restoreAll').disabled=true;backupMessage('Sicherung wird geprüft …')
+ try{
+  if(file.size<BACKUP_HEADER)throw new Error('small')
+  const header=await file.slice(0,BACKUP_HEADER).text()
+  if(!header.startsWith(BACKUP_MAGIC))throw new Error('magic')
+  const manifestLength=Number(header.slice(BACKUP_MAGIC.length,BACKUP_HEADER-1))
+  if(!Number.isSafeInteger(manifestLength)||manifestLength<2||BACKUP_HEADER+manifestLength>file.size)throw new Error('length')
+  const manifest=JSON.parse(await file.slice(BACKUP_HEADER,BACKUP_HEADER+manifestLength).text())
+  if(manifest.format!=='FotoJournalBackup'||manifest.version!==1||!Array.isArray(manifest.months))throw new Error('format')
+  const existing=new Set(await dbRequest(db.transaction('months').objectStore('months').getAllKeys()))
+  const clashes=manifest.months.filter(m=>existing.has(m.id)).length
+  if(clashes&&!confirm(clashes+' vorhandene Monate werden durch die Sicherung ersetzt. Fortfahren?')){backupMessage('Wiederherstellung abgebrochen.');return}
+  const payload=BACKUP_HEADER+manifestLength,records=[]
+  for(const month of manifest.months){
+   if(!/^\d{4}-\d{2}$/.test(month.id)||!month.data||!Array.isArray(month.data.items))throw new Error('month')
+   const items=month.data.items.map(item=>{
+    const meta=item._file,{_file,...rest}=item
+    if(!meta)return rest
+    if(!Number.isSafeInteger(meta.offset)||!Number.isSafeInteger(meta.size)||meta.offset<0||meta.size<0||payload+meta.offset+meta.size>file.size)throw new Error('file')
+    return {...rest,blob:file.slice(payload+meta.offset,payload+meta.offset+meta.size,meta.type||'image/jpeg')}
+   })
+   records.push({id:month.id,data:{...month.data,items}})
+  }
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction('months','readwrite'),store=tx.objectStore('months')
+   for(const record of records)store.put(record.data,record.id)
+   tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)
+  })
+  backupMessage(records.length+' Monate wiederhergestellt.')
+  await openMonth()
+ }catch(err){backupMessage('Diese Sicherungsdatei ist ungültig oder beschädigt.',true)}finally{$('restoreAll').disabled=false;$('restorePick').value=''}
+}
+$('backupAll').onclick=createBackup
+$('restoreAll').onclick=()=>$('restorePick').click()
+$('restorePick').onchange=e=>{const file=e.target.files?.[0];if(file)restoreBackup(file)}
 window.onbeforeinstallprompt=e=>{e.preventDefault();$('install').hidden=false;$('install').onclick=()=>{e.prompt();$('install').hidden=true}}
 if('serviceWorker' in navigator){
  let controlled=!!navigator.serviceWorker.controller
