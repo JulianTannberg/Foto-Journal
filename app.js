@@ -121,18 +121,36 @@ function drawShape(ctx,W,H,d,kind,r){
    ctx.bezierCurveTo(l+size,t+size*.02,l+size*.82,t,cx,t+size*.22)
    ctx.closePath()
   }
+ }else if(kind==='star'){
+  const cx=W/2,cy=H/2,outer=Math.min(w,h)/2,inner=outer*.45
+  for(let i=0;i<10;i++){
+   const a=-Math.PI/2+i*Math.PI/5,rad=i%2?inner:outer,px=cx+Math.cos(a)*rad,py=cy+Math.sin(a)*rad
+   if(i)ctx.lineTo(px,py);else ctx.moveTo(px,py)
+  }
+  ctx.closePath()
  }else if(kind==='oval')ctx.ellipse(W/2,H/2,w/2,h/2,0,0,Math.PI*2)
  else ctx.roundRect(x,y,w,h,Math.min(w/2,h/2,Math.max(0,(kind==='rect'?0:kind==='round'?Math.max(3,r):r)-d)))
 }
-function cropBounds(t,p=t.p){let w=t.W-2*state.b,h=t.H-2*state.b;if(p.shape==='circle'||p.shape==='heart')w=h=Math.min(w,h);return {w,h,x:(t.W-w)/2,y:(t.H-h)/2}}
+function cropBounds(t,p=t.p){
+ if(p.shape==='polaroid'){
+  const edge=Math.min(1.5,t.W*.08,t.H*.08),bottom=Math.min(t.H-edge-1,10,Math.max(edge*2.7,t.H*.18))
+  return {w:t.W-2*edge,h:t.H-edge-bottom,x:edge,y:edge}
+ }
+ let w=t.W-2*state.b,h=t.H-2*state.b
+ if(p.shape==='circle'||p.shape==='heart'||p.shape==='star')w=h=Math.min(w,h)
+ return {w,h,x:(t.W-w)/2,y:(t.H-h)/2}
+}
 function paint(ctx,t,sheet,exporting){
  let {W,H,p}=t,[x,y]=sheet?[t.x,t.y]:coords(t),{b,r}=state
  ctx.save();ctx.translate(x,y)
  function shape(d){drawShape(ctx,W,H,d,p.shape||'default',r)}
  shape(0);ctx.fillStyle='#fff';ctx.fill()
  if(!sheet){ctx.strokeStyle='#d3d8d1';ctx.lineWidth=.2;ctx.stroke()}
- ctx.save();shape(b);ctx.clip()
  const {w,h,x:ox,y:oy}=cropBounds(t,p)
+ ctx.save()
+ if(p.shape==='polaroid'){ctx.beginPath();ctx.roundRect(ox,oy,w,h,Math.min(1,w/2,h/2))}
+ else shape(b)
+ ctx.clip()
  let s=Math.max(w/p.img.width,h/p.img.height)*(p.z||1),iw=p.img.width*s,ih=p.img.height*s
  ctx.drawImage(p.img,ox+(w-iw)*(p.u??.5),oy+(h-ih)*(p.v??.5),iw,ih);ctx.restore()
  if(!exporting&&p===chosen){shape(0);ctx.lineWidth=.8;ctx.strokeStyle='#d68838';ctx.stroke()}
