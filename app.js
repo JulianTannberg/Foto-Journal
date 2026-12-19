@@ -1,13 +1,16 @@
 'use strict'
-const $=id=>document.getElementById(id), pages=[...document.querySelectorAll('canvas')]
+const $=id=>document.getElementById(id), pages=[...document.querySelectorAll('article canvas')]
 const months='Januar Februar März April Mai Juni Juli August September Oktober November Dezember'.split(' ')
 months.forEach((m,i)=>$('month').add(new Option(m,String(i+1))))
 $('month').value=new Date().getMonth()+1
 const clamp=(v,l,h)=>Math.max(l,Math.min(v,h)),mm=n=>n.toFixed(1).replace('.',',')+' mm'
 let state,chosen=null,printing=false,side=0,historyList=[],db,key,loading=false
-const fresh=()=>({b:1.5,g:1,r:2,format:0,items:[]})
+const fresh=()=>({b:1.5,g:1,r:2,format:0,items:[],trees:[null,null]})
+let mode='swap',variantCache=[null,null],uiSignature='',dragGhost=null,edgePlans=[[],[]]
+function clearPositions(k){for(let p of state.items)if(k===undefined||p.side===k){delete p.x;delete p.y}}
+function resetTrees(){state.trees=[null,null];variantCache=[null,null]}
 function backup(){
- historyList.push({...state,items:state.items.map(p=>({...p}))})
+ historyList.push({...state,trees:state.trees.map(copyTree),items:state.items.map(p=>({...p}))})
  if(historyList.length>8)historyList.shift()
 }
 function save(){
@@ -20,7 +23,7 @@ function save(){
  t.onabort=()=>{$('status').textContent='Speichern fehlgeschlagen – Speicher prüfen'}
  }catch{$('status').textContent='Nicht gespeichert'}
 }
-function busy(v){loading=v;for(let i of ['month','year','add'])$(i).disabled=v;$('edit').parentElement.inert=v}
+function busy(v){loading=v;for(let i of ['month','year','add','book','sheet','swap','edges','place','left','right','shape'])$(i).disabled=v;$('edit').parentElement.inert=v;$('layouts').inert=v}
 async function decode(blob){
  const img=new Image(),url=URL.createObjectURL(blob)
  try{img.src=url;await img.decode();return img}finally{URL.revokeObjectURL(url)}
@@ -31,7 +34,8 @@ async function openMonth(){
  try{
  if(db){
  let obj=await new Promise((ok,no)=>{let q=db.transaction('months').objectStore('months').get(key);q.onsuccess=()=>ok(q.result);q.onerror=no})
- if(obj){for(let p of obj.items)p.img=await decode(p.blob);state=obj}
+ if(obj){for(let p of obj.items)p.img=await decode(p.blob);state={...fresh(),...obj}}
+ variantCache=[null,null];uiSignature='';setMode('swap',false)
  $('status').textContent=obj?'✓ Lokal gespeichert':'Nur auf diesem Gerät'
  }
  }catch{$('status').textContent='Laden fehlgeschlagen · bitte neu öffnen';db=null}
@@ -58,49 +62,64 @@ $('pick').onchange=async e=>{
  distribute();busy(false);refresh()
  if(fail)$('msg').textContent=fail+' übersprungen. Maximal 40 Fotos pro Monat, bitte JPG oder PNG verwenden.'
 }
-function distribute(){state.items.forEach((p,i)=>{p.side=+(i>=Math.ceil(state.items.length/2));delete p.x;delete p.y});chosen=null;showSide(0)}
-function showSide(n){side=n;pages.forEach((c,i)=>{c.classList.toggle('off',i!==n);$(i?'right':'left').classList.toggle('on',i===n)})}
-$('left').onclick=()=>showSide(0);$('right').onclick=()=>showSide(1)
-function ratio(p){return [clamp(p.img.width/p.img.height,.56,1.8),1,1.5,2/3][state.format]}
-// Compare row counts, balancing the natural aspect ratios in each row.
+function distribute(){state.items.forEach((p,i)=>{p.side=+(i>=Math.ceil(state.items.length/2))});clearPositions();resetTrees();chosen=null;showSide(0)}
+function showSide(n){side=n;pages.forEach((c,i)=>{c.classList.toggle('off',i!==n);c.classList.toggle('active',i===n);$(i?'right':'left').classList.toggle('on',i===n)})}
+$('left').onclick=()=>{showSide(0);chosen=null;refresh(false)}
+$('right').onclick=()=>{showSide(1);chosen=null;refresh(false)}
+const bookOffset=[29,24]
+function getVariants(k){
+ let list=state.items.filter(p=>p.side===k)
+ let sig=JSON.stringify([state.g,state.b,list.map(natural)])
+ let cached=variantCache[k]
+ if(!cached||cached.sig!==sig){cached={sig,list:variants(list,state.g,state.b)};variantCache[k]=cached}
+ return cached.list
+}
 function layout(k){
- let list=state.items.filter(p=>p.side===k),n=list.length,{b,g}=state,best=-Infinity,result=[]
- for(let count=1;count<=Math.min(8,n);count++){
- let rows=[],rest=list.slice(),score=0,boxes=[]
- for(let j=count;j;j--){
- let target=rest.reduce((s,p)=>s+ratio(p),0)/j,a=0,row=[]
- do{let p=rest.shift();row.push(p);a+=ratio(p)}while(rest.length>=j&&(j===1||a+ratio(rest[0])/2<target))
- let h=(90-g*(row.length-1)-2*b*row.length)/a
- rows.push({row,h,a})
+ let list=state.items.filter(p=>p.side===k),n=list.length,{b,g}=state
+ edgePlans[k]=[]
+ if(!n)return []
+ let boxes
+ if(state.format===0){
+  let tree=state.trees[k]
+  if(!tree||leafCount(tree)!==n||minimum(tree,g,2*b+4).some((v,i)=>v>[PAPER_W,PAPER_H][i])){
+   tree=copyTree(getVariants(k)[0]?.tree);state.trees[k]=tree
+  }
+  if(tree){let result=cutGeometry(tree,g,b);edgePlans[k]=result.edges;boxes=result.cells.map((c,i)=>({...c,p:list[i]}))}
  }
- let free=160-(count-1)*g-2*b*count
- if(rows.some(r=>r.h<=0)||free<=0)continue
- let total=rows.reduce((s,r)=>s+r.h,0),y=0
- for(let {row,h,a} of rows){
- let ih=h*free/total,H=ih+2*b,x=0
- for(let p of row){
- let w=h*ratio(p),W=w+2*b
- score+=Math.log(Math.max(.001,w*ih))-1.6*Math.abs(Math.log(h/ih))
- if(Math.min(w,ih)<6)score-=10
- boxes.push({p,x,y,W,H,jx:x+(148-90+g)*(row.indexOf(p)+1)/(row.length+1)-g*row.indexOf(p),jy:20+y+(24+g)*(rows.findIndex(t=>t.row===row)+1)/(count+1)-g*rows.findIndex(t=>t.row===row)})
- x+=W+g
- }
- y+=H+g
- }
- if(score>best){best=score;result=boxes}
- }
- return result
+ if(!boxes)boxes=fixedGrid(list,g,b,[1,1,1.5,2/3][state.format])
+ return boxes.map(t=>({...t,jx:t.x+bookOffset[0],jy:t.y+bookOffset[1]}))
 }
 function coords(t){return [clamp(t.p.x??t.jx,1,147-t.W),clamp(t.p.y??t.jy,1,209-t.H)]}
+function drawShape(ctx,W,H,d,kind,r){
+ const w=W-2*d,h=H-2*d
+ const x=d,y=d
+ ctx.beginPath()
+ if(kind==='circle'||kind==='heart'){
+  const size=Math.min(w,h),cx=W/2,cy=H/2
+  if(kind==='circle')ctx.arc(cx,cy,size/2,0,Math.PI*2)
+  else{
+   const l=cx-size/2,t=cy-size/2
+   ctx.moveTo(cx,t+size*.22)
+   ctx.bezierCurveTo(l+size*.18,t,l,t+size*.02,l,t+size*.32)
+   ctx.bezierCurveTo(l,t+size*.56,l+size*.25,t+size*.78,cx,t+size*.98)
+   ctx.bezierCurveTo(l+size*.75,t+size*.78,l+size,t+size*.56,l+size,t+size*.32)
+   ctx.bezierCurveTo(l+size,t+size*.02,l+size*.82,t,cx,t+size*.22)
+   ctx.closePath()
+  }
+ }else if(kind==='oval')ctx.ellipse(W/2,H/2,w/2,h/2,0,0,Math.PI*2)
+ else ctx.roundRect(x,y,w,h,Math.min(w/2,h/2,Math.max(0,(kind==='rect'?0:kind==='round'?Math.max(3,r):r)-d)))
+}
 function paint(ctx,t,sheet,exporting){
  let {W,H,p}=t,[x,y]=sheet?[t.x,t.y]:coords(t),{b,r}=state
  ctx.save();ctx.translate(x,y)
- function shape(d){ctx.beginPath();ctx.roundRect(d,d,W-2*d,H-2*d,Math.max(0,r-d))}
+ function shape(d){drawShape(ctx,W,H,d,p.shape||'default',r)}
  shape(0);ctx.fillStyle='#fff';ctx.fill()
  if(!sheet){ctx.strokeStyle='#d3d8d1';ctx.lineWidth=.2;ctx.stroke()}
  ctx.save();shape(b);ctx.clip()
- let w=W-2*b,h=H-2*b,s=Math.max(w/p.img.width,h/p.img.height)*p.z,iw=p.img.width*s,ih=p.img.height*s
- ctx.drawImage(p.img,b+(w-iw)*p.u,b+(h-ih)*p.v,iw,ih);ctx.restore()
+ let w=W-2*b,h=H-2*b
+ if(p.shape==='circle'||p.shape==='heart')w=h=Math.min(w,h)
+ let s=Math.max(w/p.img.width,h/p.img.height)*p.z,iw=p.img.width*s,ih=p.img.height*s
+ ctx.drawImage(p.img,(W-w)/2+(w-iw)*p.u,(H-h)/2+(h-ih)*p.v,iw,ih);ctx.restore()
  if(!exporting&&p===chosen){shape(0);ctx.lineWidth=.8;ctx.strokeStyle='#d68838';ctx.stroke()}
  ctx.restore()
 }
@@ -116,10 +135,60 @@ function draw(c,k,sheet,exporting=false){
  let boxes=layout(k)
  if(!boxes.length&&!sheet){ctx.textAlign='center';ctx.font='5px system-ui';ctx.fillStyle='#607f70';ctx.fillText(k?'Rechte Seite':'Wähle deine Fotos',74,105)}
  for(let t of boxes)paint(ctx,t,sheet,exporting)
+ if(!exporting&&sheet&&mode==='edges'&&state.format===0){
+  for(const e of edgePlans[k]){
+   ctx.beginPath();ctx.moveTo(e.x,e.y);ctx.lineTo(e.x+e.W,e.y+e.H);ctx.lineWidth=.6;ctx.strokeStyle='#e49a42';ctx.stroke()
+   const x=e.x+e.W/2,y=e.y+e.H/2
+   ctx.beginPath();ctx.roundRect(x-(e.axis==='x'?1.5:5),y-(e.axis==='x'?5:1.5),e.axis==='x'?3:10,e.axis==='x'?10:3,1.5);ctx.fillStyle='#214e43';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=.3;ctx.stroke()
+  }
+ }
+ if(!exporting&&dragGhost&&dragGhost.k===k&&mode==='swap'){
+  const {p,x,y,t}=dragGhost,tw=Math.min(32,t.W),th=tw*t.H/t.W
+  ctx.save();ctx.globalAlpha=.82;ctx.fillStyle='#fff';ctx.fillRect(x-tw/2-1,y-th/2-1,tw+2,th+2);ctx.drawImage(p.img,x-tw/2,y-th/2,tw,th);ctx.restore()
+ }
  return boxes
 }
 let plans=[]
 function render(){plans=pages.map((c,k)=>draw(c,k,printing))}
+function updateLayouts(){
+ const list=state.items.filter(p=>p.side===side)
+ $('layoutPanel').hidden=state.format!==0||!list.length
+ $('layoutSide').textContent=side?'Rechts':'Links'
+ const holder=$('layouts')
+ if($('layoutPanel').hidden)return
+ const options=getVariants(side)
+ const signature=JSON.stringify([side,state.b,state.g,list.map(natural),state.trees[side]])
+ if(signature===uiSignature)return
+ uiSignature=signature;holder.replaceChildren()
+ for(const v of options){
+  const button=document.createElement('button'),c=document.createElement('canvas'),span=document.createElement('span')
+  button.type='button';button.setAttribute('aria-label',v.name+' für '+(side?'rechte':'linke')+' Seite')
+  button.classList.toggle('on',JSON.stringify(v.tree)===JSON.stringify(state.trees[side]))
+  c.width=90;c.height=160
+  const ctx=c.getContext('2d')
+  cutGeometry(v.tree,state.g,state.b).cells.forEach((t,i)=>{
+   ctx.fillStyle=['#7b9d8b','#b8cdbb','#a1b6ab','#4e796c'][i%4];ctx.fillRect(t.x,t.y,t.W,t.H)
+  })
+  span.textContent=v.name;button.append(c,span);holder.append(button)
+  button.onclick=()=>{backup();state.trees[side]=copyTree(v.tree);clearPositions(side);chosen=null;refresh()}
+ }
+}
+function setMode(m,repaint=true){
+ mode=m
+ for(let x of ['swap','edges','place']){$(x).classList.toggle('on',x===m);$(x).setAttribute('aria-pressed',String(x===m))}
+ if(m==='edges'&&!printing)setView(true)
+ if(m==='place'&&printing)setView(false)
+ if(repaint)refresh(false)
+}
+function setView(sheet){
+ printing=sheet;$('sheet').classList.toggle('on',sheet);$('book').classList.toggle('on',!sheet)
+ document.querySelector('article').classList.toggle('print',sheet)
+}
+$('swap').onclick=()=>setMode('swap')
+$('edges').onclick=()=>setMode('edges')
+$('place').onclick=()=>setMode('place')
+$('shape').onchange=()=>{if(chosen){backup();chosen.shape=$('shape').value;refresh()}}
+
 function refresh(persist=true){
  render()
  $('count').textContent=state.items.length+' '+(state.items.length===1?'Foto':'Fotos')
@@ -129,55 +198,103 @@ function refresh(persist=true){
  for(let i of ['b','g','r']){$(i).value=state[i];$(i+'o').textContent=mm(state[i])}
  $('distance').textContent='Zwischen Bildkanten liegen '+mm(2*state.b+state.g)+' inklusive beider weißer Ränder.'
  $('edit').hidden=!chosen
+ $('shape').disabled=!chosen
+ $('edges').hidden=state.format!==0
+ $('coverage').textContent='Belegte Rahmenfläche: '+plans.map(p=>Math.round(p.reduce((a,t)=>a+t.W*t.H,0)/(90*160)*100)+' %').join(' / ')+' (links / rechts)'
+ $('shape').value=chosen?.shape||'default'
+ updateLayouts()
  if(chosen){
  for(let i of ['u','v','z'])$(i).value=chosen[i]
  let t=plans.flat().find(t=>t.p===chosen)
- $('size').textContent=t?'Sticker · '+mm(t.W)+' × '+mm(t.H):'Kein Platz'
+ let W=t?.W,H=t?.H;if(chosen.shape==='circle'||chosen.shape==='heart')W=H=Math.min(W,H)
+ $('size').textContent=t?'Sticker · '+mm(W)+' × '+mm(H):'Kein Platz'
  }
  let overlap=plans.some(list=>list.some((a,i)=>list.slice(i+1).some(b=>{let [x,y]=coords(a),[u,v]=coords(b);return x<u+b.W&&x+a.W>u&&y<v+b.H&&y+a.H>v})))
- $('msg').textContent=overlap?'Fotos überlappen sich im Journal. Verschiebe sie oder verteile neu.':printing?'Schachbrett = transparent. Prüfe vor dem Druck die Schnittlinien.':'Foto antippen und im Journal verschieben. Platz für deine Handschrift bleibt zwischen den Reihen.'
+ $('msg').textContent=mode==='edges'?'Ziehe die grünen Griffe oder die orangefarbenen Trennlinien. Der eingestellte Abstand bleibt erhalten.':mode==='place'?(overlap?'Fotos überlappen sich im Journal. Verschiebe sie oder wähle das Layout neu.':'Fotos frei zum Kleben platzieren. Die Druckanordnung bleibt unverändert.'):printing?'Ziehe ein Foto auf ein anderes, um beide zu tauschen. Transparente Bereiche bleiben unbedruckt.':'Ziehe ein Foto auf ein anderes, um beide zu tauschen. Tippe darauf für Form und Ausschnitt.'
  plans.forEach((p,i)=>$('dl'+i).disabled=!p.length)
  if(persist)save()
 }
 for(let name of ['book','sheet'])$(name).onclick=()=>{
- printing=name==='sheet';$('sheet').classList.toggle('on',printing);$('book').classList.toggle('on',!printing)
- document.querySelector('article').classList.toggle('print',printing);refresh(false)
+ setView(name==='sheet');if((mode==='edges'&&!printing)||(mode==='place'&&printing))setMode('swap',false);refresh(false)
 }
 for(let i of ['b','g','r','z','u','v']){
  let started=false
- $(i).oninput=()=>{if(!started)backup();started=true;('bgr'.includes(i)?state:chosen)[i]=+$(i).value;refresh(false)}
+ $(i).oninput=()=>{if(!started)backup();started=true;('bgr'.includes(i)?state:chosen)[i]=+$(i).value;if('bg'.includes(i))clearPositions();refresh(false)}
  $(i).onchange=()=>{started=false;save()}
 }
-$('format').onchange=()=>{backup();state.format=$('format').selectedIndex;refresh()}
+$('format').onchange=()=>{backup();state.format=$('format').selectedIndex;clearPositions();if(state.format!==0&&mode==='edges')setMode('swap',false);refresh()}
 $('undo').onclick=()=>{state=historyList.pop();chosen=null;refresh()}
 $('auto').onclick=()=>{backup();distribute();refresh()}
-$('remove').onclick=()=>{backup();state.items.splice(state.items.indexOf(chosen),1);chosen=null;refresh()}
+$('remove').onclick=()=>{backup();let k=chosen.side;state.items.splice(state.items.indexOf(chosen),1);state.trees[k]=null;clearPositions(k);chosen=null;refresh()}
 $('move').onclick=()=>{
  if(plans[1-chosen.side].length>=20){$('msg').textContent='Höchstens 20 Fotos pro Seite.';return}
- backup();chosen.side=1-chosen.side;delete chosen.x;delete chosen.y;showSide(chosen.side);refresh()
+ backup();chosen.side=1-chosen.side;clearPositions();resetTrees();showSide(chosen.side);refresh()
+}
+function swapPhotos(a,b){
+ if(!a||!b||a===b)return
+ const i=state.items.indexOf(a),j=state.items.indexOf(b)
+ const posA=[a.x,a.y,a.side],posB=[b.x,b.y,b.side]
+ ;[state.items[i],state.items[j]]=[state.items[j],state.items[i]]
+ ;[a.x,a.y,a.side]=posB;[b.x,b.y,b.side]=posA
 }
 for(let d of [-1,1])$(d<0?'prev':'next').onclick=()=>{
  let a=state.items,i=a.indexOf(chosen),j=i+d
  while(a[j]&&a[j].side!==chosen.side)j+=d
- if(a[j]){backup();[a[i],a[j]]=[a[j],a[i]];for(let p of [a[i],a[j]]){delete p.x;delete p.y}refresh()}
+ if(a[j]){backup();swapPhotos(a[i],a[j]);refresh()}
 }
 pages.forEach((c,k)=>{
  let drag
  function point(e){let r=c.getBoundingClientRect();return [(e.clientX-r.left)/r.width*(printing?90:148),(e.clientY-r.top)/r.height*(printing?160:210)]}
+ function hit(x,y){return plans[k].slice().reverse().find(t=>{let [a,b]=printing?[t.x,t.y]:coords(t);return x>=a&&x<=a+t.W&&y>=b&&y<=b+t.H})}
+ function hitEdge(x,y){
+  const r=c.getBoundingClientRect(),tol=clamp(11*90/r.width,1.2,5)
+  return edgePlans[k].map(e=>({...e,d:e.axis==='x'?Math.abs(x-e.x):Math.abs(y-e.y),along:e.axis==='x'?y-e.y:x-e.x})).filter(e=>e.d<=tol&&e.along>=-tol&&e.along<=(e.axis==='x'?e.H:e.W)+tol).sort((a,b)=>a.d-b.d)[0]
+ }
  c.style.touchAction='none'
  c.onpointerdown=e=>{
- if(loading||!e.isPrimary)return
- let [x,y]=point(e),t=plans[k].slice().reverse().find(t=>{let [a,b]=printing?[t.x,t.y]:coords(t);return x>=a&&x<=a+t.W&&y>=b&&y<=b+t.H})
- chosen=t?.p;drag=null
- if(t&&!printing){let [a,b]=coords(t);drag={dx:x-a,dy:y-b,t};c.setPointerCapture(e.pointerId)}
+ if(loading||!e.isPrimary||e.button!==0)return
+ showSide(k)
+ let [x,y]=point(e);drag=null;dragGhost=null
+ if(mode==='edges'&&printing){
+  let edge=hitEdge(x,y)
+  if(edge){drag={type:'edge',edge,start:edge.axis==='x'?x:y,original:edge.f};chosen=null;c.setPointerCapture(e.pointerId)}
+ }else{
+  let t=hit(x,y);chosen=t?.p||null
+  if(t){
+   let [a,b]=printing?[t.x,t.y]:coords(t)
+   drag={type:mode,t,startX:x,startY:y,dx:x-a,dy:y-b};c.setPointerCapture(e.pointerId)
+  }
+ }
  refresh(false)
  }
  c.onpointermove=e=>{
  if(!drag||!e.isPrimary)return
- if(!drag.moved){backup();drag.moved=true}
- let [x,y]=point(e);chosen.x=clamp(x-drag.dx,1,147-drag.t.W);chosen.y=clamp(y-drag.dy,1,209-drag.t.H);render()
+ let [x,y]=point(e)
+ if(drag.type==='edge'){
+  let ed=drag.edge,delta=(ed.axis==='x'?x:y)-drag.start
+  if(!drag.moved&&Math.abs(delta)<.3)return
+  if(!drag.moved){backup();clearPositions(k);drag.moved=true}
+  let node=state.trees[k]
+  for(let a of ed.path)node=node[a]
+  node.f=clamp(drag.original+delta/ed.span,ed.low,ed.high);render()
+ }else{
+  if(!drag.moved&&Math.hypot(x-drag.startX,y-drag.startY)<1.3)return
+  if(!drag.moved&&drag.type==='place')backup()
+  drag.moved=true
+  if(drag.type==='place'){chosen.x=clamp(x-drag.dx,1,147-drag.t.W);chosen.y=clamp(y-drag.dy,1,209-drag.t.H)}
+  else if(drag.type==='swap')dragGhost={k,p:chosen,t:drag.t,x,y}
+  render()
  }
- c.onpointerup=c.onpointercancel=()=>{if(drag?.moved)refresh();drag=null}
+ }
+ c.onpointerup=e=>{
+ if(drag?.moved&&drag.type==='swap'){
+  const [x,y]=point(e),target=hit(x,y)
+  if(target&&target.p!==chosen){backup();swapPhotos(chosen,target.p);drag.saved=true}
+ }
+ const persist=drag?.moved&&(drag.type!=='swap'||drag.saved)
+ drag=null;dragGhost=null;refresh(!!persist)
+ }
+ c.onpointercancel=()=>{const persist=drag?.moved&&drag.type!=='swap';drag=null;dragGhost=null;refresh(!!persist)}
 })
 // Replace browser PNG density with 11811 pixels per metre (300 dpi).
 async function png(c){
@@ -195,7 +312,11 @@ for(let k of [0,1])$('dl'+k).onclick=async()=>{
  link.href=URL.createObjectURL(await png(c));document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000)
 }
 window.onbeforeinstallprompt=e=>{e.preventDefault();$('install').hidden=false;$('install').onclick=()=>{e.prompt();$('install').hidden=true}}
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>$('msg').textContent='Offlinebetrieb nicht verfügbar')
+if('serviceWorker' in navigator){
+ let controlled=!!navigator.serviceWorker.controller
+ navigator.serviceWorker.addEventListener('controllerchange',()=>{if(controlled){$('status').textContent='Update bereit · App neu öffnen'}controlled=true})
+ navigator.serviceWorker.register('./sw.js').then(reg=>reg.update()).catch(()=>$('msg').textContent='Offlinebetrieb nicht verfügbar')
+}
 busy(true)
 function fallback(){$('status').textContent='Nur für diese Sitzung';openMonth()}
 try{
@@ -204,3 +325,4 @@ try{
  req.onsuccess=()=>{db=req.result;openMonth()}
  req.onerror=fallback
 }catch{fallback()}
+
