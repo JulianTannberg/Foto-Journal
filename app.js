@@ -121,6 +121,12 @@ function drawShape(ctx,W,H,d,kind,r){
    ctx.bezierCurveTo(l+size,t+size*.02,l+size*.82,t,cx,t+size*.22)
    ctx.closePath()
   }
+ }else if(kind==='concave'){
+  const R=Math.min(w/2,h/2,Math.max(0,r-d))
+  ctx.moveTo(x+R,y);ctx.lineTo(x+w-R,y);ctx.arc(x+w,y,R,Math.PI,Math.PI/2,true)
+  ctx.lineTo(x+w,y+h-R);ctx.arc(x+w,y+h,R,-Math.PI/2,-Math.PI,true)
+  ctx.lineTo(x+R,y+h);ctx.arc(x,y+h,R,0,-Math.PI/2,true)
+  ctx.lineTo(x,y+R);ctx.arc(x,y,R,Math.PI/2,0,true);ctx.closePath()
  }else if(kind==='star'){
   const cx=W/2,cy=H/2,outer=Math.min(w,h)/2,inner=outer*.45
   for(let i=0;i<10;i++){
@@ -143,7 +149,7 @@ function cropBounds(t,p=t.p){
 function paint(ctx,t,sheet,exporting){
  let {W,H,p}=t,[x,y]=sheet?[t.x,t.y]:coords(t),{b,r}=state
  ctx.save();ctx.translate(x,y)
- function shape(d){drawShape(ctx,W,H,d,p.shape||'default',r)}
+ function shape(d){drawShape(ctx,W,H,d,p.shape||'default',p.shape==='concave'?(p.cutRadius??3):r)}
  shape(0);ctx.fillStyle='#fff';ctx.fill()
  if(!sheet){ctx.strokeStyle='#d3d8d1';ctx.lineWidth=.2;ctx.stroke()}
  const {w,h,x:ox,y:oy}=cropBounds(t,p)
@@ -288,6 +294,7 @@ function swapPhotos(a,b){
  // The shape belongs to the existing frame, just like its size and location.
  // Keep it in the layout slot while the photo and its crop move together.
  ;[a.shape,b.shape]=[b.shape,a.shape]
+ ;[a.cutRadius,b.cutRadius]=[b.cutRadius,a.cutRadius]
  ;[state.items[i],state.items[j]]=[state.items[j],state.items[i]]
  a.side=b.side;b.side=s;clearPositions()
 }
@@ -383,14 +390,14 @@ function openEditor(){
  const t=plans.flat().find(t=>t.p===chosen)
  if(!t)return
  editorTarget=chosen;editorBox={...t,x:0,y:0,jx:0,jy:0}
- editorDraft={...chosen,z:chosen.z||1,u:chosen.u??.5,v:chosen.v??.5,shape:chosen.shape||'default'}
+ editorDraft={...chosen,z:chosen.z||1,u:chosen.u??.5,v:chosen.v??.5,shape:chosen.shape||'default',cutRadius:chosen.cutRadius??3}
  $('editor').showModal();cropPointers.clear();cropGesture=null;drawCrop()
 }
 function closeEditor(commit=false){
  if(!editorDraft)return
  const draft=editorDraft,target=editorTarget
- if(commit&&['z','u','v','shape'].some(k=>draft[k]!== (target[k]??(k==='shape'?'default':k==='z'?1:.5)))){
-  backup();for(let key of ['z','u','v','shape'])target[key]=draft[key];save()
+ if(commit&&['z','u','v','shape','cutRadius'].some(k=>draft[k]!== (target[k]??(k==='shape'?'default':k==='z'?1:k==='cutRadius'?3:.5)))){
+  backup();for(let key of ['z','u','v','shape','cutRadius'])target[key]=draft[key];save()
  }
  editorDraft=null;editorTarget=null;editorBox=null;cropPointers.clear();cropGesture=null
  if($('editor').open)$('editor').close()
@@ -411,6 +418,7 @@ function drawCrop(){
  cropCanvas.width=Math.max(1,Math.round(t.W*scale*density));cropCanvas.height=Math.max(1,Math.round(t.H*scale*density))
  let ctx=cropCanvas.getContext('2d');ctx.scale(cropCanvas.width/t.W,cropCanvas.height/t.H);paint(ctx,t,true,true)
  $('shape').value=editorDraft.shape;$('z').min=minCropZoom(editorDraft);$('z').step='any';$('z').value=editorDraft.z;$('zoomVal').textContent=Math.round(editorDraft.z*100)+' %'
+ $('cutRadiusRow').hidden=editorDraft.shape!=='concave';$('cutRadius').value=editorDraft.cutRadius;$('cutRadiusVal').textContent=mm(editorDraft.cutRadius)
  let w=t.W,h=t.H;if(['circle','heart'].includes(editorDraft.shape))w=h=Math.min(w,h)
  $('size').textContent=mm(w)+' × '+mm(h)
 }
@@ -460,6 +468,13 @@ $('doneCrop').onclick=()=>closeEditor(true)
 $('cancelCrop').onclick=()=>closeEditor(false)
 $('editor').addEventListener('cancel',e=>{e.preventDefault();closeEditor(false)})
 $('shape').onchange=()=>{if(editorDraft){editorDraft.shape=$('shape').value;editorDraft.z=Math.max(minCropZoom(editorDraft),editorDraft.z);drawCrop()}}
+$('cutRadius').oninput=()=>{if(editorDraft){editorDraft.cutRadius=+$('cutRadius').value;drawCrop()}}
+$('applyCutRadius').onclick=()=>{
+ if(!editorDraft)return
+ const value=editorDraft.cutRadius;backup()
+ for(const photo of state.items)if(photo.shape==='concave')photo.cutRadius=value
+ editorTarget.cutRadius=value;save();drawCrop();flash('Innenradius auf alle passenden Fotos angewendet')
+}
 $('z').oninput=()=>{if(editorDraft){let p={x:editorBox.W/2,y:editorBox.H/2};transformCrop({...editorDraft},p,p,+$('z').value/editorDraft.z)}}
 $('fitCrop').onclick=()=>{if(editorDraft){Object.assign(editorDraft,{u:.5,v:.5,z:minCropZoom(editorDraft)});drawCrop()}}
 $('resetCrop').onclick=()=>{if(editorDraft){Object.assign(editorDraft,{u:.5,v:.5,z:1});drawCrop()}}
@@ -473,7 +488,7 @@ $('move').onclick=()=>{
  let target=editorTarget
  if(plans[1-target.side].length>=20){$('size').textContent='Max. 20 Fotos pro Seite';return}
  const draft=editorDraft;closeEditor(false);backup()
- for(let k of ['z','u','v','shape'])target[k]=draft[k]
+ for(let k of ['z','u','v','shape','cutRadius'])target[k]=draft[k]
  target.side=1-target.side;resetTrees();clearPositions();chosen=target;showSide(target.side);refresh()
 }
 // Replace browser PNG density with 11811 pixels per metre (300 dpi).
