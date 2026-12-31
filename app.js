@@ -42,7 +42,7 @@ async function preparePhoto(file){
  c.width=Math.round(img.width*s);c.height=Math.round(img.height*s)
  c.getContext('2d').drawImage(img,0,0,c.width,c.height)
  const blob=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.92));c.width=0;img=await decode(blob)
- return {img,blob,u:.5,v:.5,z:1,rotation:0,flip:false}
+ return {img,blob,u:0,v:0,z:1,rotation:0,flip:false}
 }
 async function openMonth(){
  busy(true);key=$('year').value+'-'+$('month').value.padStart(2,'0')
@@ -169,21 +169,33 @@ function cropBounds(t,p=t.p){
  if(['circle','heart','star','triangle','diamond','hexagon'].includes(shapeKind(p)))w=h=Math.min(w,h)
  return {w,h,x:(t.W-w)/2,y:(t.H-h)/2}
 }
+function cropGeometry(bounds,photo,zoom=photo.z||1){
+ const angle=(photo.rotation||0)*Math.PI/180
+ const cos=Math.cos(angle),sin=Math.sin(angle)
+ const needW=bounds.w*Math.abs(cos)+bounds.h*Math.abs(sin)
+ const needH=bounds.w*Math.abs(sin)+bounds.h*Math.abs(cos)
+ const scale=Math.max(needW/photo.img.width,needH/photo.img.height)*zoom
+ const iw=photo.img.width*scale,ih=photo.img.height*scale
+ return {
+  angle,cos,sin,needW,needH,iw,ih,
+  cx:bounds.x+bounds.w/2,cy:bounds.y+bounds.h/2,
+  gapX:needW-iw,gapY:needH-ih
+ }
+}
 function paint(ctx,t,sheet,exporting){
  let {W,H,p}=t,[x,y]=sheet?[t.x,t.y]:coords(t),{b,r}=state
  ctx.save();ctx.translate(x,y)
  function shape(d){drawShape(ctx,W,H,d,shapeKind(p),cornerOf(p))}
  shape(0);ctx.fillStyle='#fff';ctx.fill()
  if(!sheet){ctx.strokeStyle='#d3d8d1';ctx.lineWidth=.2;ctx.stroke()}
- const {w,h,x:ox,y:oy}=cropBounds(t,p)
+ const bounds=cropBounds(t,p),{w,h,x:ox,y:oy}=bounds
  ctx.save()
  if(shapeKind(p)==='polaroid'){ctx.beginPath();ctx.roundRect(ox,oy,w,h,Math.min(1,w/2,h/2))}
  else shape(b)
  ctx.clip()
- const angle=(p.rotation||0)*Math.PI/180,ac=Math.abs(Math.cos(angle)),as=Math.abs(Math.sin(angle)),needW=w*ac+h*as,needH=w*as+h*ac
- let s=Math.max(needW/p.img.width,needH/p.img.height)*(p.z||1),iw=p.img.width*s,ih=p.img.height*s
- ctx.translate(ox+w/2,oy+h/2);ctx.rotate(angle);if(p.flip)ctx.scale(-1,1)
- ctx.drawImage(p.img,-iw/2+(needW-iw)*(p.u??.5),-ih/2+(needH-ih)*(p.v??.5),iw,ih);ctx.restore()
+ const {angle,cx,cy,iw,ih,gapX,gapY}=cropGeometry(bounds,p)
+ ctx.translate(cx,cy);ctx.rotate(angle);if(p.flip)ctx.scale(-1,1)
+ ctx.drawImage(p.img,-iw/2+gapX*(p.u??.5),-ih/2+gapY*(p.v??.5),iw,ih);ctx.restore()
  if(!exporting&&p===chosen){shape(0);ctx.lineWidth=.8;ctx.strokeStyle='#d68838';ctx.stroke()}
  ctx.restore()
 }
@@ -471,7 +483,8 @@ function closeEditor(commit=false){
  refresh(false)
 }
 function minCropZoom(draft){
- let b=cropBounds(editorBox,draft),x=b.w/draft.img.width,y=b.h/draft.img.height
+ const {needW,needH}=cropGeometry(cropBounds(editorBox,draft),draft,1)
+ const x=needW/draft.img.width,y=needH/draft.img.height
  return Math.max(.001,Math.min(x,y)/Math.max(x,y))
 }
 function drawCrop(){
@@ -495,20 +508,26 @@ function drawCrop(){
 }
 if(typeof ResizeObserver!=='undefined')new ResizeObserver(drawCrop).observe(cropStage)
 function posInCrop(clientX,clientY){const r=cropCanvas.getBoundingClientRect();return {x:(clientX-r.left)*editorBox.W/r.width,y:(clientY-r.top)*editorBox.H/r.height}}
-function cropImageGeometry(draft){
- let b=cropBounds(editorBox,draft),s=Math.max(b.w/draft.img.width,b.h/draft.img.height)*draft.z
- let iw=draft.img.width*s,ih=draft.img.height*s
- return {...b,iw,ih,left:b.x+(b.w-iw)*draft.u,top:b.y+(b.h-ih)*draft.v}
-}
-// Pan and scale around a moving pinch centre; allow the image to be fitted inside the shape.
+// Transform gestures into the rotated image axes before limiting the crop.
 function transformCrop(original,start,end,factor){
- let old=cropImageGeometry(original)
- let zoom=clamp(original.z*factor,minCropZoom(original),5),scale=zoom/original.z
- let iw=old.iw*scale,ih=old.ih*scale
- let left=end.x-(start.x-old.left)*scale,top=end.y-(start.y-old.top)*scale
+ const bounds=cropBounds(editorBox,original)
+ const old=cropGeometry(bounds,original)
+ const zoom=clamp(original.z*factor,minCropZoom(original),5)
+ const next=cropGeometry(bounds,original,zoom)
+ const scale=zoom/original.z
+ function imagePoint(point){
+  const x=point.x-old.cx,y=point.y-old.cy
+  return {
+   x:(x*old.cos+y*old.sin)*(original.flip?-1:1),
+   y:-x*old.sin+y*old.cos
+  }
+ }
+ const from=imagePoint(start),to=imagePoint(end)
+ const offsetX=to.x-(from.x-old.gapX*(original.u??.5))*scale
+ const offsetY=to.y-(from.y-old.gapY*(original.v??.5))*scale
  editorDraft.z=zoom
- editorDraft.u=Math.abs(old.w-iw)>1e-8?clamp((left-old.x)/(old.w-iw),0,1):.5
- editorDraft.v=Math.abs(old.h-ih)>1e-8?clamp((top-old.y)/(old.h-ih),0,1):.5
+ editorDraft.u=Math.abs(next.gapX)>1e-8?clamp(offsetX/next.gapX,-.5,.5):0
+ editorDraft.v=Math.abs(next.gapY)>1e-8?clamp(offsetY/next.gapY,-.5,.5):0
  drawCrop()
 }
 function gesturePoints(){
@@ -548,8 +567,8 @@ $('flipPhoto').onclick=()=>{if(editorDraft){editorDraft.flip=!editorDraft.flip;d
 $('freeW').oninput=()=>{if(editorDraft){editorDraft.fw=editorBox.W=clamp(+$('freeW').value,8,PAPER_W-(editorTarget.fx||0));drawCrop()}}
 $('freeH').oninput=()=>{if(editorDraft){editorDraft.fh=editorBox.H=clamp(+$('freeH').value,8,PAPER_H-(editorTarget.fy||0));drawCrop()}}
 $('z').oninput=()=>{if(editorDraft){let p={x:editorBox.W/2,y:editorBox.H/2};transformCrop({...editorDraft},p,p,+$('z').value/editorDraft.z)}}
-$('fitCrop').onclick=()=>{if(editorDraft){Object.assign(editorDraft,{u:.5,v:.5,z:minCropZoom(editorDraft)});drawCrop()}}
-$('resetCrop').onclick=()=>{if(editorDraft){Object.assign(editorDraft,{u:.5,v:.5,z:1});drawCrop()}}
+$('fitCrop').onclick=()=>{if(editorDraft){Object.assign(editorDraft,{u:0,v:0,z:minCropZoom(editorDraft)});drawCrop()}}
+$('resetCrop').onclick=()=>{if(editorDraft){Object.assign(editorDraft,{u:0,v:0,z:1});drawCrop()}}
 $('replacePhoto').onclick=()=>$('replacePick').click()
 $('replacePick').onchange=async e=>{
  const file=e.target.files?.[0];e.target.value='';if(!file||!editorDraft)return
